@@ -1,0 +1,2 @@
+# Tradebot
+Trading machine
