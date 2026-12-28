@@ -37,6 +37,12 @@ async function request(path: string, init: RequestInit = {}) {
 
 export const api = {
   authMode: () => request("/api/auth/mode"),
+  analysis: (symbol: string, timeframe = "1h") =>
+    request(`/api/analysis/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`),
+  recordSignificance: () => request("/api/analysis/record/significance"),
+  mt5Terminal: () => request("/api/mt5/terminal"),
+  symbolMap: (id: number, symbols: string[] = []) =>
+    request(`/api/accounts/${id}/symbol-map`, { method: "POST", body: JSON.stringify({ symbols }) }),
   checkKeys: (body: any) => request("/api/accounts/check-keys", { method: "POST", body: JSON.stringify(body) }),
   passcode: (password: string) =>
     request("/api/auth/passcode", { method: "POST", body: JSON.stringify({ password }) }),
@@ -52,6 +58,28 @@ export const api = {
   cycle: () => request("/api/engine/cycle", { method: "POST" }),
   emergencyStop: () => request("/api/engine/emergency-stop", { method: "POST" }),
   closeAll: () => request("/api/engine/close-all", { method: "POST" }),
+  news: () => request("/api/news"),
+  // CSV comes back as a file, so it is fetched with the token and saved as a blob
+  exportTrades: async () => {
+    const token = getToken();
+    const res = await fetch("/api/trade/export.csv", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try { detail = (await res.json())?.detail ?? detail; } catch {}
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    const name = `bomeki-trades-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.csv`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+    return name;
+  },
   suspend: () => request("/api/engine/suspend", { method: "POST" }),
   resume: () => request("/api/engine/resume", { method: "POST" }),
   livePhrase: () => request("/api/engine/live-phrase"),
@@ -60,6 +88,10 @@ export const api = {
   logs: () => request("/api/logs"),
   feasibility: () => request("/api/feasibility"),
   updateRisk: (body: any) => request("/api/settings/risk", { method: "PUT", body: JSON.stringify(body) }),
+  settings: () => request("/api/settings"),
+  saveSettings: (values: any, apply = false) =>
+    request("/api/settings", { method: "PUT", body: JSON.stringify({ values, apply }) }),
+  resetSettings: () => request("/api/settings/reset", { method: "POST" }),
   backtest: (body: any) => request("/api/backtest/run", { method: "POST", body: JSON.stringify(body) }),
   compare: (body: any) => request("/api/backtest/compare", { method: "POST", body: JSON.stringify(body) }),
   walkForward: (body: any) => request("/api/backtest/walk-forward", { method: "POST", body: JSON.stringify(body) }),

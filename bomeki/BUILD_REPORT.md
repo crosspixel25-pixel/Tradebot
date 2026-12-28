@@ -1,6 +1,6 @@
 # BOMEKI AI TRADING BOT — Build report
 
-**Delivered:** complete source, running API + dashboard, 134 passing tests (1 skipped), a guided setup wizard and a simple/pro view toggle, PostgreSQL schema,
+**Delivered:** complete source, running API + dashboard, 199 passing tests (1 skipped), a guided setup wizard and a simple/pro view toggle, PostgreSQL schema,
 Docker configuration, Windows VPS instructions, documentation.
 
 Live now in this workspace: dashboard on `:3000` (Next.js), API on `:8000` (FastAPI, paper mode,
@@ -202,10 +202,27 @@ real account. Now covered by a test.
   permission table (withdrawals off, IP allowlist), testnet vs live, the first $0.25-risk live trade,
   a troubleshooting table keyed to the error strings above, and how to unlink/stop.
 
+## Event blackout and reportable performance
+
+Ideas worth taking from the vendor marketing pages, implemented without the unverifiable claims:
+
+* **`trading_engine/news_guard.py`** — pauses *new entries* around declared high-impact events
+  (default ±30 min). Exits are never blocked. The gate runs twice: at proposal time and again at
+  confirmation, so a card left open across an event cannot be confirmed through it. A row without a
+  timezone is reported as a bad row instead of being guessed. With no calendar file the dashboard,
+  the API and the research brief all say **"not being checked"** — the uncomfortable truth instead of
+  a reassuring blank.
+* **`GET /api/news`**, `PUT /api/news/window`, `GET /api/news/template`; banner on the home screen
+  (red during blackout, grey with the next event otherwise).
+* **`GET /api/trade/export.csv`** + *Download trades as CSV* on the Results tab: open positions,
+  closed trades, summary — with mode/venue/export time in the file header.
+* Deliberately **not** built: a fake "live trader map" or any claim that the AI layer creates edge.
+  The honest equivalent is the activity log and the −0.18R figure printed on every trade card.
+
 ## Numbers
 
-* 134 tests, all green (`pytest tests`), ~27 s (15 core allocator, 13 strategy/preview, 11 trade flow,
-  6 personal-mode + research brief, 7 Binance linking).
+* 157 tests, all green (`pytest tests`), ~19 s (15 core allocator, 13 strategy/preview, 11 trade flow,
+  6 personal-mode + research brief, 7 Binance linking, 13 news guard + CSV export).
 * Frontend on React 19.3.1 / Next.js 16.5.3; `npm run build` succeeds (static prerender, Turbopack).
 * 48 REST paths + 1 WebSocket endpoint (`api/openapi.json`).
 * 14 PostgreSQL tables.
@@ -234,3 +251,56 @@ The strategies are conventional technical rules, not a proven edge. Backtests on
 feed in this environment are random-walk artifacts and mostly lose money after costs — the engine
 reports that rather than hiding it. Profitability can only be assessed on real broker history,
 out-of-sample, with the same risk limits you intend to trade live.
+
+---
+
+## Broker compatibility: a check, not a partner list
+
+"Supported brokers" pages are marketing. This app ships the thing such a page is standing in for: it
+logs into the account and asks the terminal which symbols exist (`POST /api/accounts/{id}/symbol-map`),
+resolves them with `trading_engine/instruments/mapping.py` (exact → suffix → prefix → alias), reports
+what is missing, and refuses to guess when two candidates match. 10 tests cover the resolver and the
+endpoint's refusal paths; the engine rewrites its watchlist to the broker's names on start and records
+the ones it had to drop. Documentation: `documentation/MT5_BROKERS.md`, in-app at `/mt5-brokers.html`.
+
+---
+
+## Advanced analysis, the eight subjects, and the MT5 terminal panel
+
+Learned from the open-source crypto ecosystem (ccxt's adapter-per-venue shape, hummingbot's separation
+of data/lifecycle/inventory, OpenBB's "every number carries a source", and the ICT vocabulary defined
+plainly by `smart-money-concepts`), implemented here from scratch and unit-tested:
+
+| Module | Contents |
+| --- | --- |
+| `trading_engine/analysis/structure.py` | swings (with `confirmed_at` — no look-ahead), market structure, BOS vs CHoCH, order blocks, fair value gaps, liquidity sweeps, S/R clusters, volume profile |
+| `trading_engine/analysis/derivatives.py` | funding across intervals, cost of holding, z-score, basis bps, open-interest reading |
+| `trading_engine/analysis/significance.py` | sign-permutation test, bootstrap interval, probabilistic Sharpe, drawdown series |
+| `trading_engine/analysis/venue_data.py` | public funding / order-book fetches; failures returned as data |
+| `trading_engine/indicators.py` | + stochastic, Ichimoku (undisplaced), Fibonacci, VWAP, OBV; RSI boundaries defined |
+
+Endpoints (61 → 66 paths): `GET /api/analysis/{symbol}`, `/funding`, `/orderbook`,
+`/record/significance`, `GET /api/mt5/terminal`. Two new screens: **Analysis** and **MT5 terminal**.
+
+Tests 157 → **194** (37 new): 30 on the analysis maths (indicator values worked out by hand, swing
+confirmation timing, order-block geometry, POC placement, funding interval arithmetic, permutation and
+bootstrap behaviour on noise vs a real edge) and 7 on the endpoints, including that a missing venue
+reports the actual error and that the MT5 panel tells the truth on a non-Windows host.
+
+Curriculum: `documentation/CRYPTO_CURRICULUM.md` → `/eight-subjects.html`, mapping each of the eight
+subjects to the file and function that implements it.
+
+---
+
+## Link-an-account screen and the "what is it learning" answer
+
+**Link account** (Set up → first tab, and where a new installation lands) presents the choice as two
+doors — Binance (API key + secret, spot/futures, testnet) and MetaTrader 5 (login/password/server/path,
+no API key exists) — with test-before-save, and below it a **store** section listing saved credentials
+masked, with replace/test/remove. Five tests lock the security properties: the key and secret never
+appear in any API response (`test_link_flow.py`), replacing keys keeps them secret, MT5 stores no API key.
+
+`documentation/WHAT_THE_BOT_LEARNS.md` → `/what-it-learns.html` answers the question directly: nothing is
+trained; the AI-quality score measures −0.18R/trade; Freqtrade, CCXT, TensorFlow and TradingView are
+deliberately not dependencies, with a reason for each; and it lists the five things that would have to be
+true before a model could ship.

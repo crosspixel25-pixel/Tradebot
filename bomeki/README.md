@@ -86,26 +86,49 @@ against the broker's own execution response and position list.
 Add an account in the dashboard: **Accounts → paste credentials → save & test → use this + start**.
 Guide: `documentation/BINANCE_SETUP.md` (Binance) and `documentation/BROKER_SETUP.md` (MT5).
 
-## 3. Quick start (development, no MT5 needed)
+## 3. Quick start — one command
 
 ```bash
 git clone <repo> && cd bomeki-trading-bot
-cp .env.example .env          # edit SECRET_KEY at minimum
-
-pip install -r backend/requirements.txt
-cd frontend && npm install && cd ..
-
-# terminal 1 - backend (SQLite by default in .env for dev, Postgres for production)
-set -a; source .env; set +a
-uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
-
-# terminal 2 - dashboard
-cd frontend && BACKEND_URL=http://127.0.0.1:8000 npm run dev
+./install.sh          # or: make quickstart
+./start.sh            # or: make dev
 ```
 
-Open http://localhost:3000 and sign in with the seeded demo account
-`demo@bomeki.ai` / `demo-password-123` (change `DEMO_PASSWORD` or set `SEED_DEMO_USER=false`
-before exposing the app).
+`./install.sh` is the whole install. In order, and it stops at the first failure rather than
+pretending: checks python 3.10+ and node 18+, writes `.env` **only if there is none** (generating a
+readable login password and a `SECRET_KEY`, and pointing the database at a local SQLite file so there
+is no Postgres to install), installs the python and javascript packages, creates the tables, runs the
+test suite so you know the install is sound and not just finished, then prints your password.
+
+`./start.sh` boots the API (`:8000`) and the dashboard (`:3000`) in one window with the same
+environment, refuses to start if a port is taken, both in one terminal, and `Ctrl-C` stops both. It
+prints the mode (`paper` = simulated money) and the password it will accept.
+
+| You want | Command |
+|---|---|
+| everything, one command | `make quickstart` then `make dev` |
+| the API only (no dashboard) | `./start.sh --api-only` |
+| different ports | `./start.sh --port 3100 --api-port 8100` |
+| skip the self-test during install | `./install.sh --no-test` |
+| reinstall from scratch | `rm -rf .venv .env frontend/node_modules` and run it again |
+| Postgres + Docker instead | `make docker-up` (see §4) |
+
+The manual route (what the script does):
+
+```bash
+cp .env.example .env          # edit SECRET_KEY at minimum
+pip install -r backend/requirements-dev.txt
+cd frontend && npm install && cd ..
+set -a; source .env; set +a
+uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 &
+(cd frontend && BACKEND_URL=http://127.0.0.1:8000 npm run dev)
+```
+
+Full platform notes, ports and failure messages: [`documentation/INSTALL.md`](documentation/INSTALL.md).
+
+**Then, in the app:** `Set up` (add or connect an account — everything starts in practice mode),
+`Settings` (every limit in one place, each with what it does and whether it needs a restart),
+`? what does this mean` (plain-language help anywhere).
 
 Without MetaTrader 5 on the host, the engine runs **paper mode on a deterministic synthetic feed**
 and the dashboard shows a permanent `SIMULATED DATA` banner. No trade is ever reported as a real fill.
@@ -212,6 +235,27 @@ just a password:
 PERSONAL_MODE=1 APP_PASSCODE="choose-something-long" uvicorn backend.app.main:app --port 8000
 ```
 
+**Where the password lives.** It is one environment variable, `APP_PASSCODE`, and nothing else —
+there is no user table to search and no reset email. Keep it in `.env` (git-ignored) rather than in
+the command line so it survives restarts:
+
+```bash
+# .env   — this file is never committed
+APP_PASSCODE=your-password-here
+```
+
+```bash
+# start the API with it
+set -a; . ./.env; set +a
+uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+```
+
+To change it: edit that one line and restart the API. No migration, no re-registration, and past
+tokens issued under the old password keep working until they expire (`ACCESS_TOKEN_MINUTES`). The
+comparison is case-sensitive and constant-time; a leading or trailing space is trimmed, so a phone
+keyboard's trailing space will not lock you out. Every failed attempt is written to the audit log —
+`GET /api/logs` shows it, which is how you tell "someone tried" from "I mistyped".
+
 `GET /api/auth/mode` tells the login screen what to ask for; `POST /api/auth/passcode` exchanges the
 password for the same token an email login would produce, against the same admin account — so your
 positions, risk settings and history are unchanged by the switch. Set `PERSONAL_MODE=0` to go back to
@@ -245,6 +289,158 @@ POST /api/trade/confirm {"id": …}   # place it, re-validated
 POST /api/trade/cancel  {"id": …}   # discard it
 GET  /api/trade/pending             # what is waiting for you
 ```
+
+## 7b-2. What we took from the marketing pages — and what we refused to copy
+
+Other vendors advertise "AI-powered", "proprietary algorithms" and a live trader map showing dots
+that are not traders. The useful *features* behind that language are real, so they are implemented
+here — without the claims that cannot be checked:
+
+| Advertised elsewhere | Here |
+| --- | --- |
+| "Dynamic position manager" — breakeven + trailing | Already shipped: break-even at +1R, ATR trail after +1.2R, time stop, and risk is never widened (`trading_engine/position_manager/manager.py`, wired into every cycle). |
+| "News event protection" around NFP/FOMC/CPI | **Implemented now** — `trading_engine/news_guard.py`. Entries are paused around events **you declare** in `config/events.json`. No calendar loaded ⇒ the dashboard says *"news is not being checked"* instead of pretending. Format and limits: `documentation/NEWS_GUARD.md`. |
+| "Performance analytics and exportable reports" | **Implemented now** — *Download trades as CSV* on the Results tab, and `GET /api/trade/export.csv`: open positions, closed trades and the summary, with the mode and venue written into the file so it can never be mistaken for a different run. |
+| "Comprehensive trade history, win rate, P&L" | Already on the Results tab, computed from this engine's own records, with the caveat next to it. |
+| "Live trader map", "traders around the world" | **Not built.** It would be decoration. The equivalent honest signal is the Activity log: what the bot saw, what it rejected, and why. |
+| "AI-powered" as a selling point | The AI filter here can only **reject or downgrade** a setup, never create one, and the research says the edge it was supposed to add is not measurable. Still labelled as a filter, not an oracle. |
+
+## 7b-4b. Linking an account: two doors, and where the API key goes
+
+Set up → **Link account** is now a single screen with the choice made explicit:
+
+```
+┌──────────────────────────────┐   ┌──────────────────────────────┐
+│ Binance            API keys  │   │ MetaTrader 5   Windows only  │
+│ Crypto — BTC, ETH, the rest  │   │ Forex, gold, indices         │
+│ · API key + secret           │   │ · login + password + server  │
+│ · Spot buy-only / Futures    │   │ · needs a Windows host       │
+│ · testnet first              │   │ · demo account first         │
+└──────────────────────────────┘   └──────────────────────────────┘
+```
+
+Pick one, and the form below it changes to that venue's real fields:
+
+- **Binance** — API key, API secret (or paste both in one box and they are split for you), Spot/Futures
+  switch, testnet switch, and **Test these keys now** (`POST /api/accounts/check-keys`) which performs a
+  real signed request and stores nothing. The report states the balance, whether the key can trade,
+  and whether it can **withdraw** — a key that can withdraw is flagged in red and must be fixed before
+  use. Then **Link this account**, which saves encrypted and immediately re-tests.
+- **MetaTrader 5** — account login, password, server name, terminal path. No API key exists for MT5 and
+  the screen says so; **Link and check the connection** returns the terminal's own answer.
+
+Below the form, **API keys stored on this server** lists what is saved: label, venue, testnet/live,
+`credential_hint` ("api key stored" / `••••4567`), with **test again**, **replace keys** and **remove**.
+Keys are encrypted with the server secret and are never returned by any endpoint — a test asserts the
+key and secret strings appear nowhere in the API response.
+
+New installations land on this screen instead of an empty account list.
+
+## 7b-5. Open-source work we learned from, and what we actually took
+
+Reading the code of established open-source crypto projects is cheaper than inventing the same wheels.
+What was taken is a *definition* or a *shape of a check*, never a dependency for anything this project
+does itself:
+
+| Project (topic: crypto) | What we took | What we did not take |
+| --- | --- | --- |
+| `ccxt/ccxt` — one API for 100+ venues | The idea of a thin adapter layer per venue behind one interface; ours is `trading_engine/execution/base.py` with MT5 / Binance / paper / offline implementations | A 100-exchange dependency. This project supports three venues it can test. |
+| `hummingbot/hummingbot` | Explicit separation of market data, order lifecycle and inventory; snapshot-shaped status | Market-making / HFT machinery that needs co-located infra and sub-second data |
+| `openbq-org/OpenBB` | Presenting a data point with its source and timestamp, never a bare number | Its enormous data-provider surface |
+| `joshyattridge/smart-money-concepts` | Plain-word definitions of swing highs/lows, BOS/CHoCH, order blocks, fair value gaps, liquidity (ICT vocabulary) | Leaning on the package: every function is re-implemented and unit-tested here, with the ambiguity rules stated |
+| `freqtrade`-style dry-run discipline | Nothing goes live before it has run on practice money and been checked | Hyper-optimised parameter search |
+
+**What was built because of it** (`trading_engine/analysis/`):
+
+- `structure.py` — swings (with `confirmed_at`, so no look-ahead), market structure, BOS vs CHoCH,
+  order blocks, fair value gaps, liquidity sweeps, support/resistance clusters, volume profile (POC,
+  70% value area, HVN/LVN)
+- `derivatives.py` — funding normalised across intervals, cost of holding, funding z-score, basis in
+  basis points, open-interest reading. The venue's interval is never assumed: the output says
+  `interval_source: "venue"` or `"assumed 8h default — the venue did not say"`
+- `significance.py` — sign-permutation test (is the record luck?), bootstrap interval, probabilistic
+  Sharpe, drawdown series. All refuse below 20–30 observations instead of printing a confident number
+- `venue_data.py` — public Binance funding / order-book fetches; a 451 or timeout is returned as data,
+  never as a zero
+- New indicators in `indicators.py`: stochastic, Ichimoku (no displaced-cloud look-ahead), Fibonacci,
+  VWAP, OBV — and RSI now defines its boundaries (no losses → 100) instead of masking them with 50
+
+**In the app:** new **Analysis** tab (`GET /api/analysis/{symbol}`, `/funding`, `/orderbook`,
+`/record/significance`) and the **eight-subject curriculum** at `documentation/CRYPTO_CURRICULUM.md`
+and `/eight-subjects.html`.
+
+## 7b-5b. "AI bot that learns to trade automatically" — what this actually is
+
+There is **no trained model** in this repository: no TensorFlow, no PyTorch, no RL agent. What exists is
+a rule-based system with a hand-weighted signal-quality score, and that score was measured at
+**−0.18R per trade**. It is switchable and reported rather than hidden.
+
+`documentation/WHAT_THE_BOT_LEARNS.md` (and `/what-it-learns.html`) maps each of the seven skill areas you
+listed to the file that implements it, says which ones are real, and spells out what training a model
+would require before it could be called an improvement: walk-forward labels, costs inside the labels, a
+baseline that must be beaten, a holdout opened once, and a kill criterion written in advance.
+
+## 7b-6. The MetaTrader 5 terminal, as a real panel
+
+`GET /api/mt5/terminal` reports what the terminal says about itself — build, path, whether it is
+connected to the broker, whether algorithmic trading is allowed, which account is logged in, how many
+symbols are in the Market Watch — or states plainly that there is no terminal on this machine and what to
+do about it. Set up → **MT5 terminal** in the dashboard; on Linux it says:
+
+> the MetaTrader5 Python package is not installed on this host — it is Windows-only
+
+That is the honest answer, not a failure state to be papered over. Nothing in that panel places an
+order.
+
+## 7b-4. The design model (from the reference dashboard)
+
+The interface was rebuilt to the model of the dark portfolio screen you sent: near-black canvas, flat
+surfaces with 1px hairline borders, small grey sentence-case labels, **one very large number per
+screen**, and colour used only to mean something.
+
+- **Tokens live in one place** — `frontend/app/globals.css` (`--t-bg`, `--t-panel`, `--t-line`,
+  `--t-accent` mint `52 211 153`, `--t-red`, `--t-amber`, `--t-blue`) with `frontend/tailwind.config.ts`
+  mapping them to `terminal.*`. Change a colour once and every screen in both themes follows.
+- **Primitives** — `Stat.tsx` exports `Stat`, `Kpi`, `Panel`, `Badge`, `Segmented`, `SymDot`;
+  `EquityChart.tsx` is one chart used by the home hero and Results.
+- **Home hero** — portfolio value as the big number, cash + floating under it, four KPIs (total P/L,
+  today, open positions, worst case), and the equity line with a `1d / 7d / 30d / All` control that
+  really filters the stored curve (the caption states how many points are in the window, and an empty
+  window says so instead of drawing nothing).
+- **Rows** — hairline separators, hover tint, side as a mint/red pill, instruments with a small
+  coloured disc: the reference's table rhythm.
+
+Full contract, including what was refused: `documentation/DESIGN.md`.
+
+## 7b-3. Which MetaTrader 5 brokers work — the honest answer
+
+**All of them, and none of them.** Nothing in this app is tied to a broker partnership, because there
+is none. MT5 is a protocol: if you can log into a terminal, the app can talk to that account. What
+actually decides whether *your* account works is **how that broker names its instruments** and whether
+it lets an automated client trade.
+
+So instead of a "supported brokers" list (which would just be a list of accounts somebody happened to
+try), the app does the check itself:
+
+| Step | What happens | Where |
+| --- | --- | --- |
+| 1 | Save the login, then **Save and check the connection** — the terminal's own answer comes back | Set up → MetaTrader 5 |
+| 2 | **Check my symbol names** asks the terminal what it offers and matches it | `POST /api/accounts/{id}/symbol-map` |
+| 3 | Unmapped instruments are listed; ambiguous ones are shown as candidates, never guessed | same response |
+| 4 | Starting the engine rewrites the watchlist to the broker's names and logs what it had to drop | `symbol_mapping` in the start response |
+
+The resolver (`trading_engine/instruments/mapping.py`) tries exact → short suffix (`EURUSD.a`,
+`EURUSDm`) → prefix (`#EURUSD`) → known alias (gold `XAUUSD`/`GOLD`, Dow `US30`/`DJ30`/`WS30`,
+Nasdaq `NAS100`/`USTEC`, oil `USOIL`/`WTI`). Anything with two equally good candidates is reported as
+**ambiguous** and left alone — choosing the wrong instrument automatically is not a risk this project
+takes.
+
+What the app still will not do: claim it is endorsed by any broker, pretend a symbol exists that your
+broker does not offer, or oversize a trade to meet a broker's minimum lot.
+
+The full guide, including how to verify a broker's licence in the regulator's own register and what
+red flags mean (guaranteed returns, "account managers", offshore leverage) is in
+`documentation/MT5_BROKERS.md` and at `/mt5-brokers.html` inside the app.
 
 ## 7c. Learn the markets
 
@@ -286,6 +482,44 @@ Destructive actions ask first (one stray tap cannot close your trades), the mode
 words, and the glossary is a button rather than a manual.
 
 Step-by-step walkthrough for someone who has never traded: **`documentation/USER_GUIDE.md`**.
+
+## 7d. Settings — every knob in one place, and it means what it says
+
+One screen, generated from one list. `backend/app/routes/settings.py` holds a **registry** of 15
+settings in 4 groups — `risk`, `engine`, `protection`, `trading` — and each entry carries its label,
+range, unit, default, plain-language help text and whether it needs an engine restart. `GET
+/api/settings` returns that registry *and* the current value *and* where that value came from. The
+screen renders whatever the registry says, so a control cannot exist in the interface without a
+validated, persisted value behind it.
+
+| Group | Settings | Applied |
+|---|---|---|
+| **Risk limits** | risk per trade, daily loss limit, max drawdown, max open positions, max trades per day, minimum reward:risk | on restart |
+| **How the bot looks for trades** | scan interval, AI quality filter on/off, minimum quality score, only trade in session | on restart |
+| **Event protection** | news blackout before / after, block medium-impact events too | **live, immediately** |
+| **What is traded** | enabled strategies (7), enabled instruments | on restart |
+
+Three promises the screen keeps, each visible in the UI:
+
+1. **Nothing is stored that is out of range.** Every write is validated server-side; an out-of-range
+   value returns `422` with a per-field reason (`must be between 0.01 and 5.0`) and is *not* stored.
+   The screen also checks locally first, so you see `allowed: 0.01 – 5 %` under the field you typed
+   into rather than after a round trip.
+2. **Save and Save & apply now are different, and say so.** `Save` stores the value; it takes effect
+   the next time the engine starts. `Save & apply now` also restarts the engine — and the restart
+   happens in the background, because reconnecting a broker is not instant. The button reads
+   "applying… waiting for the engine", then the note reports what actually happened, including the
+   seconds it took, or the failure. It never says "applied" before the engine is actually back.
+3. **The value you see afterwards is the value the server read back.** Every field shows where its
+   number comes from: *in use now* (the running engine), *saved* (you chose it), or *default*.
+
+`reset to defaults` clears the saved rows **and** the `risk_configs` row the engine reads on start,
+resets the live news guard, and restarts the engine with the defaults — one store left behind would
+make the button lie, which it used to. Every change is written to the audit log. **Nothing in
+Settings can place an order.**
+
+Tests: `tests/test_settings_api.py` (registry completeness, read-back, per-field rejection of
+out-of-range values, unknown keys, the apply/restart contract, reset).
 
 ## 9. Trading with your own account (the 60-second version)
 
